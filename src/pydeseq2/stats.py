@@ -60,6 +60,97 @@ def mean_absolute_deviation(x: np.ndarray) -> float:
     return np.median(np.abs(x - center)) / norm.ppf(0.75)
 
 
+def fit_low_df_dispersion_prior(log_residuals: np.ndarray, residual_df: int) -> np.float64:
+    r"""Estimate the dispersion-prior variance at low residual degrees of freedom.
+
+    For one to three residual degrees of freedom, the usual MAD-squared minus
+    trigamma estimator is biased downward. Following the simulation estimator
+    described by Love et al. (2014), this function matches observed log
+    dispersion residuals to
+
+    .. math::
+
+        \log(X) + Z - \log(\nu),\quad
+        X \sim \chi^2_\nu,\quad Z \sim N(0, \sigma_d^2),
+
+    where ``nu`` is the residual degrees of freedom. Candidate prior variances
+    are evaluated by histogram KL divergence and the objective is smoothed by
+    local quadratic regression before minimization.
+
+    A local ``RandomState`` provides a stable legacy NumPy random stream and
+    never reads or mutates NumPy's global random state. The estimator uses
+    10,000 draws for each of 200 candidate variances from 0 to 8, histogram
+    breaks every 0.5 from -10 to 10, a local-regression span of 0.2, and a
+    1,000-point minimization grid. Its result is bounded below by 0.25.
+
+    Parameters
+    ----------
+    log_residuals
+        Log gene-wise dispersion minus log fitted dispersion for eligible genes.
+    residual_df
+        Residual degrees of freedom; must be 1, 2, or 3.
+
+    Returns
+    -------
+    Estimated dispersion-prior variance.
+
+    Raises
+    ------
+    ValueError
+        If ``residual_df`` is outside 1--3 or no residual lies in (-10, 10).
+    """
+    if residual_df not in (1, 2, 3):
+        raise ValueError("residual_df must be 1, 2, or 3")
+
+    breaks = np.arange(-10.0, 10.5, 0.5)
+    observed = np.asarray(log_residuals, dtype=float)
+    observed = observed[np.isfinite(observed) & (observed > breaks[0]) & (observed < breaks[-1])]
+    if observed.size == 0:
+        raise ValueError("no finite log residual lies in (-10, 10)")
+
+    observed_counts = np.histogram(observed, bins=breaks)[0]
+    bin_width = breaks[1] - breaks[0]
+    observed_density = observed_counts / (observed_counts.sum() * bin_width)
+
+    variance_grid = np.linspace(0.0, 8.0, 200)
+    kl_divergences = np.empty_like(variance_grid)
+    rng = np.random.RandomState(2)
+    for idx, variance in enumerate(variance_grid):
+        simulated = (
+            np.log(rng.chisquare(residual_df, 10_000))
+            + rng.normal(0.0, np.sqrt(variance), 10_000)
+            - np.log(residual_df)
+        )
+        simulated = simulated[(simulated > breaks[0]) & (simulated < breaks[-1])]
+        simulated_counts = np.histogram(simulated, bins=breaks)[0]
+        simulated_density = simulated_counts / (simulated_counts.sum() * bin_width)
+
+        combined = np.concatenate((observed_density, simulated_density))
+        small = combined[combined > 0].min()
+        kl_divergences[idx] = np.sum(
+            observed_density * (np.log(observed_density + small) - np.log(simulated_density + small))
+        )
+
+    fine_grid = np.linspace(0.0, 8.0, 1_000)
+    smoothed_kl = np.empty_like(fine_grid)
+    n_neighbors = int(np.ceil(0.2 * variance_grid.size))
+    for idx, point in enumerate(fine_grid):
+        distances = np.abs(variance_grid - point)
+        bandwidth = np.partition(distances, n_neighbors - 1)[n_neighbors - 1]
+        weights = np.clip(1.0 - (distances / bandwidth) ** 3, 0.0, None) ** 3
+        centered = variance_grid - point
+        design = np.column_stack((np.ones_like(centered), centered, centered**2))
+        sqrt_weights = np.sqrt(weights)
+        coefficients = np.linalg.lstsq(
+            design * sqrt_weights[:, None],
+            kl_divergences * sqrt_weights,
+            rcond=None,
+        )[0]
+        smoothed_kl[idx] = coefficients[0]
+
+    return np.maximum(fine_grid[np.argmin(smoothed_kl)], 0.25)
+
+
 def lowess(features: np.ndarray, targets: np.ndarray, frac: float = 2.0 / 3.0, iter: int = 3):
     """Run lowess smoothing: Robust locally weighted regression.
 

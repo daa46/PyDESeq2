@@ -1,3 +1,5 @@
+import warnings
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -422,8 +424,10 @@ def test_few_samples():
         design="~condition",
     )
 
-    with pytest.warns(UserWarning):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         dds.deseq2()
+    assert not any("residual degrees of freedom" in str(warning.message) for warning in caught)
 
     res = DeseqStats(dds, contrast=["condition", "B", "A"])
     res.summary()

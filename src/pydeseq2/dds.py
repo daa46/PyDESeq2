@@ -30,6 +30,7 @@ from pydeseq2.plotting import make_scatter
 from pydeseq2.preprocessing import deseq2_norm_fit
 from pydeseq2.preprocessing import deseq2_norm_transform
 from pydeseq2.stats import fit_local_regression
+from pydeseq2.stats import fit_low_df_dispersion_prior
 from pydeseq2.stats import mean_absolute_deviation
 from pydeseq2.stats import predict_local_regression
 from pydeseq2.stats import trimmed_mean
@@ -778,8 +779,10 @@ class DeseqDataSet(ad.AnnData):
         """Fit dispersion variance priors and standard deviation of log-residuals.
 
         The computation is based on genes whose dispersions are above 100 * min_disp.
-
-        Note: when the design matrix has fewer than 3 degrees of freedom, the estimate of log dispersions is likely to be imprecise.
+        At three or fewer positive residual degrees of freedom, the prior variance
+        is estimated by simulation and distribution matching, as described by
+        Love et al. (2014). Otherwise, the established MAD-squared minus trigamma
+        estimator is used.
         """
         # Check that the dispersion trend curve was fitted. If not, fit it.
         if "fitted_dispersions" not in self.var:
@@ -789,15 +792,7 @@ class DeseqDataSet(ad.AnnData):
         num_samples = self.n_obs
         num_vars = self.obsm["design_matrix"].shape[-1]
 
-        # Check the degrees of freedom
-        if (num_samples - num_vars) <= 3:
-            warnings.warn(
-                "As the residual degrees of freedom is less than 3, the distribution "
-                "of log dispersions is especially asymmetric and likely to be poorly "
-                "estimated by the MAD.",
-                UserWarning,
-                stacklevel=2,
-            )
+        residual_df = num_samples - num_vars
 
         # Fit dispersions to the curve, and compute log residuals
         disp_residuals = np.log(self[:, self.non_zero_genes].var["genewise_dispersions"]) - np.log(
@@ -810,10 +805,15 @@ class DeseqDataSet(ad.AnnData):
 
         self.uns["_squared_logres"] = mean_absolute_deviation(disp_residuals[above_min_disp]) ** 2
 
-        self.uns["prior_disp_var"] = np.maximum(
-            self.uns["_squared_logres"] - polygamma(1, (num_samples - num_vars) / 2),
-            0.25,
-        )
+        if 0 < residual_df <= 3:
+            self.uns["prior_disp_var"] = fit_low_df_dispersion_prior(
+                disp_residuals[above_min_disp].to_numpy(), residual_df
+            )
+        else:
+            self.uns["prior_disp_var"] = np.maximum(
+                self.uns["_squared_logres"] - polygamma(1, residual_df / 2),
+                0.25,
+            )
 
     def fit_MAP_dispersions(self) -> None:
         """Fit Maximum a Posteriori dispersion estimates.
