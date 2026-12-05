@@ -73,7 +73,7 @@ class Inference(ABC):
             Lower bound on the log2 fold changes found by the optimizer.
         max_beta
             Upper bound on the log2 fold changes found by the optimizer.
-            IRLS switches to the optimizer once a natural log coefficient exceeds it in absolute value.
+            IRLS switches to the optimizer once a coefficient falls outside either bound.
         optimizer
             Optimizing method to use in case IRLS starts diverging.
             Accepted values: 'BFGS' or 'L-BFGS-B'.

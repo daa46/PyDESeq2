@@ -645,6 +645,28 @@ def test_irls_fallback_bounds():
     assert beta[1] / np.log(2) == pytest.approx(5)
 
 
+@pytest.mark.parametrize(
+    ("counts", "min_beta", "max_beta", "bounded_coefficient"),
+    [
+        ([48, 55, 50, 2, 3, 2], -2, 30, -2),
+        ([2, 3, 2, 48, 55, 50], -30, 2, 2),
+    ],
+)
+def test_irls_respects_asymmetric_bounds(counts, min_beta, max_beta, bounded_coefficient):
+    """Switch to the bounded optimizer when an IRLS coefficient crosses either limit."""
+    size_factors = np.array([0.8, 1.2, 1.0, 0.9, 1.1, 1.05])
+    design_matrix = np.column_stack([np.ones(6), [0, 0, 0, 1, 1, 1]])
+
+    beta, _, _, converged = irls_solver(
+        np.array(counts), size_factors, design_matrix, disp=0.05, min_beta=min_beta, max_beta=max_beta
+    )
+
+    assert converged
+    assert np.all(beta / np.log(2) >= min_beta - 1e-8)
+    assert np.all(beta / np.log(2) <= max_beta + 1e-8)
+    assert beta[1] / np.log(2) == pytest.approx(bounded_coefficient)
+
+
 def test_irls_fallback_zero_counts():
     """Test that the optimizer fallback of the IRLS fits the means of a group of zero counts below min_mu."""
     design_matrix = np.column_stack([np.ones(20), np.repeat([0, 1], 10)])
